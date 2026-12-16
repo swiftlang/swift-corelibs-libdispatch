@@ -4272,6 +4272,9 @@ _dispatch_workloop_invoke2(dispatch_workloop_t dwl,
 	struct dispatch_object_s *dc = NULL, *next_dc;
 
 	_dispatch_thread_frame_push(&dtf, dwl);
+#if defined(__wasi__)
+	bool narrow = false;
+#endif
 
 	for (;;) {
 		dispatch_qos_t qos;
@@ -4281,6 +4284,11 @@ _dispatch_workloop_invoke2(dispatch_workloop_t dwl,
 		if (qos < DISPATCH_QOS_MIN) {
 			break;
 		}
+#if defined(__wasi__)
+		if (unlikely(narrow)) {
+			goto out_narrowed;
+		}
+#endif
 		if (unlikely(!_dispatch_workloop_try_lower_max_qos(dwl, qos))) {
 			continue;
 		}
@@ -4303,9 +4311,12 @@ _dispatch_workloop_invoke2(dispatch_workloop_t dwl,
 			qos = dwl->dwl_drained_qos;
 #if defined(__wasi__)
 			// Like a lane drain, a workloop runs one item per turn, then
-			// goes back on its target queue.
+			// goes back on its target queue if another item is queued.
 			if (unlikely(_dispatch_queue_drain_should_narrow(dic))) {
-				goto out_narrowed;
+				if (next_dc) {
+					goto out_narrowed;
+				}
+				narrow = true;
 			}
 #endif
 		} while ((dc = next_dc) && (_dispatch_queue_max_qos(dwl) <= qos));
