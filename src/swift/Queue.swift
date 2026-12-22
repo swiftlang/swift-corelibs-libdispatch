@@ -343,7 +343,8 @@ extension DispatchQueue {
 	/// - returns the value returned by the work item.
 	/// - SeeAlso: `sync(execute:)`
 	///
-	public func sync<T>(execute work: () throws -> T) rethrows -> T {
+	@preconcurrency
+	public func sync<T>(execute work: @Sendable () throws -> T) rethrows -> T {
 		return try self._syncHelper(fn: sync, execute: work, rescue: { throw $0 })
 	}
 
@@ -359,7 +360,8 @@ extension DispatchQueue {
 	/// - SeeAlso: `sync(execute:)`
 	/// - SeeAlso: `DispatchWorkItemFlags`
 	///
-	public func sync<T>(flags: DispatchWorkItemFlags, execute work: () throws -> T) rethrows -> T {
+	@preconcurrency
+	public func sync<T>(flags: DispatchWorkItemFlags, execute work: @Sendable () throws -> T) rethrows -> T {
 		if flags == .barrier {
 			return try self._syncHelper(fn: _syncBarrier, execute: work, rescue: { throw $0 })
 		} else if #available(macOS 10.10, iOS 8.0, *), !flags.isEmpty {

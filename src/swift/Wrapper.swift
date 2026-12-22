@@ -150,7 +150,8 @@ public class DispatchQueue : DispatchObject, @unchecked Sendable {
 		_swift_dispatch_release(wrapped())
 	}
 
-	public func sync(execute workItem: ()->()) {
+	@preconcurrency
+	public func sync(execute workItem: @Sendable ()->()) {
 		dispatch_sync(self.__wrapped, workItem)
 	}
 }
