@@ -86,6 +86,11 @@ typedef struct dispatch_muxnote_s {
 
 	// Threadpool wait handle for socket events
 	PTP_WAIT dmn_threadpool_wait;
+
+	// Set while dmn_threadpool_wait is being torn down. The wait callback
+	// re-arms the wait, so it must stop doing that before the wait can be
+	// disarmed for good and closed.
+	os_atomic(bool) dmn_wait_closing;
 } *dispatch_muxnote_t;
 
 static LIST_HEAD(dispatch_muxnote_bucket_s, dispatch_muxnote_s)
@@ -230,9 +235,20 @@ _dispatch_muxnote_disarm_events(dispatch_muxnote_t dmn,
 		}
 		dmn->dmn_network_events = lNetworkEvents;
 		if (!lNetworkEvents && dmn->dmn_threadpool_wait) {
-			SetThreadpoolWait(dmn->dmn_threadpool_wait, NULL, NULL);
-			WaitForThreadpoolWaitCallbacks(dmn->dmn_threadpool_wait,
-					/* fCancelPendingCallbacks */ FALSE);
+			// _dispatch_socket_callback() re-arms the wait when it returns.
+			// A callback that is running while the wait is disarmed below
+			// would arm it again behind our back, and the wait could then
+			// fire after it has been closed and the muxnote freed. So first
+			// stop callbacks from re-arming. A callback that read the flag
+			// before it was set may still re-arm once; the second round
+			// disarms the wait after it and waits for any callback that
+			// arm started, which sees the flag and does not re-arm.
+			os_atomic_store(&dmn->dmn_wait_closing, true, release);
+			for (int i = 0; i < 2; i++) {
+				SetThreadpoolWait(dmn->dmn_threadpool_wait, NULL, NULL);
+				WaitForThreadpoolWaitCallbacks(dmn->dmn_threadpool_wait,
+						/* fCancelPendingCallbacks */ TRUE);
+			}
 			CloseThreadpoolWait(dmn->dmn_threadpool_wait);
 			dmn->dmn_threadpool_wait = NULL;
 		}
@@ -414,7 +430,11 @@ _dispatch_socket_callback(PTP_CALLBACK_INSTANCE inst, void *context,
 		_dispatch_debug("socket[0x%llx]: WSAEnumNetworkEvents() failed (%d)",
 				(long long)sock, WSAGetLastError());
 	}
-	SetThreadpoolWait(pwa, dmn->dmn_event, /* pftTimeout */ NULL);
+	// See _dispatch_muxnote_disarm_events(): never re-arm a wait that is
+	// being torn down.
+	if (!os_atomic_load(&dmn->dmn_wait_closing, acquire)) {
+		SetThreadpoolWait(pwa, dmn->dmn_event, /* pftTimeout */ NULL);
+	}
 }
 
 static BOOL
@@ -483,6 +503,7 @@ _dispatch_io_trigger(dispatch_muxnote_t dmn)
 			}
 		}
 		if (!dmn->dmn_threadpool_wait) {
+			os_atomic_store(&dmn->dmn_wait_closing, false, relaxed);
 			dmn->dmn_threadpool_wait = CreateThreadpoolWait(
 					_dispatch_socket_callback, dmn,
 					/* PTP_CALLBACK_ENVIRON */ NULL);
