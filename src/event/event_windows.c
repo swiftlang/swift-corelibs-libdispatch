@@ -510,6 +510,17 @@ _dispatch_io_trigger(dispatch_muxnote_t dmn)
 				os_atomic_load(&dmn->dmn_closed, acquire)) {
 			_dispatch_socket_post_read(dmn,
 					_dispatch_socket_available((SOCKET)dmn->dmn_ident));
+		} else if (dmn->dmn_events & DISPATCH_MUXNOTE_EVENT_READ) {
+			// FD_READ is edge-triggered: once reported, it is not signaled
+			// again before a recv(). The callback of an earlier registration
+			// of this socket may have consumed it for a source that was
+			// already cancelled, and WSAEventSelect() does not signal it
+			// anew. So look for data that is already waiting and report it.
+			u_long ulPending = 0;
+			if (ioctlsocket((SOCKET)dmn->dmn_ident, (long)FIONREAD,
+					&ulPending) == 0 && ulPending > 0) {
+				_dispatch_socket_post_read(dmn, (DWORD)ulPending);
+			}
 		}
 		if (dmn->dmn_events & DISPATCH_MUXNOTE_EVENT_WRITE) {
 			// FD_WRITE is edge-triggered, not level-triggered, so it will only
@@ -565,7 +576,12 @@ _dispatch_unote_register_muxed(dispatch_unote_t du)
 	dmn = _dispatch_unote_muxnote_find(dmb, du._du->du_ident,
 		du._du->du_filter);
 	if (dmn) {
-		if (events & ~dmn->dmn_events) {
+		// A socket's event may already have been reported to a source that has
+		// fired or was cancelled, and Winsock does not signal it again. So look
+		// once more for the source that joins, as the epoll backend re-arms a
+		// disarmed descriptor here.
+		if ((events & ~dmn->dmn_events) ||
+				dmn->dmn_handle_type == DISPATCH_MUXNOTE_HANDLE_TYPE_SOCKET) {
 			dmn->dmn_events |= events;
 			if (_dispatch_io_trigger(dmn) == FALSE) {
 				return false;
@@ -736,8 +752,9 @@ _dispatch_event_merge_socket_read(dispatch_muxnote_t dmn,
 	dispatch_unote_linkage_t dul, dul_next;
 	LIST_FOREACH_SAFE(dul, &dmn->dmn_readers_head, du_link, dul_next) {
 		dispatch_unote_t du = _dispatch_unote_linkage_get_unote(dul);
-		if (os_atomic_load(&dmn->dmn_closed, relaxed) &&
-				!_dispatch_unote_armed(du)) {
+		// A source that has fired is not told again before it is re-armed:
+		// _dispatch_io_trigger() then looks for data or a close itself.
+		if (!_dispatch_unote_armed(du)) {
 			continue;
 		}
 		_dispatch_event_merge_socket(du, dwBytesAvailable);
