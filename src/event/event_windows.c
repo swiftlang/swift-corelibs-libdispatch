@@ -283,11 +283,29 @@ _dispatch_muxnote_release(dispatch_muxnote_t dmn)
 	}
 }
 
+// Pipes used with dispatch_io are PIPE_NOWAIT, so the 0-byte ReadFile() in the
+// monitor thread returns right away even if there is nothing to read. Yield for
+// the first empty reads to keep the latency low while data is flowing, and then
+// sleep so that waiting on an idle pipe doesn't keep a core busy.
+#define DISPATCH_PIPE_MONITOR_YIELDS 200
+
+static void
+_dispatch_pipe_monitor_pause(DWORD *pdwEmptyReads)
+{
+	if (*pdwEmptyReads < DISPATCH_PIPE_MONITOR_YIELDS) {
+		(*pdwEmptyReads)++;
+		Sleep(0);
+	} else {
+		Sleep(1);
+	}
+}
+
 static unsigned WINAPI
 _dispatch_pipe_monitor_thread(void *context)
 {
 	dispatch_muxnote_t dmn = (dispatch_muxnote_t)context;
 	HANDLE hPipe = (HANDLE)dmn->dmn_ident;
+	DWORD dwEmptyReads = 0;
 	do {
 		char cBuffer[1];
 		DWORD dwNumberOfBytesTransferred;
@@ -309,12 +327,14 @@ _dispatch_pipe_monitor_thread(void *context)
 		}
 		if (bSuccess) {
 			if (dwBytesAvailable == 0) {
-				// This can happen with a zero-byte write. Try again.
+				// This can happen with a zero-byte write, or if the pipe is
+				// nonblocking. Try again.
+				_dispatch_pipe_monitor_pause(&dwEmptyReads);
 				continue;
 			}
 		} else if (dwError == ERROR_NO_DATA) {
 			// The pipe is nonblocking. Try again.
-			Sleep(0);
+			_dispatch_pipe_monitor_pause(&dwEmptyReads);
 			continue;
 		} else {
 			_dispatch_debug("pipe[0x%llx]: GetLastError() returned %lu",
@@ -325,6 +345,8 @@ _dispatch_pipe_monitor_thread(void *context)
 			os_atomic_store(&dmn->dmn_stop, true, relaxed);
 			dwBytesAvailable = 0;
 		}
+
+		dwEmptyReads = 0;
 
 		// Make sure the muxnote stays alive until the packet is dequeued
 		_dispatch_muxnote_retain(dmn);
