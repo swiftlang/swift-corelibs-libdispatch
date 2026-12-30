@@ -17,6 +17,11 @@ public struct DispatchWorkItemFlags : OptionSet, RawRepresentable, Sendable {
 	public let rawValue: UInt
 	public init(rawValue: UInt) { self.rawValue = rawValue }
 
+	/// On a concurrent queue you create, the work item waits for earlier
+	/// items to finish and runs alone before later items can start.
+	///
+	/// On a global concurrent queue, this flag has no effect. Use a custom
+	/// concurrent queue if you need to coordinate access with a barrier.
 	public static let barrier = DispatchWorkItemFlags(rawValue: 0x1)
 
 	@available(macOS 10.10, iOS 8.0, *)
